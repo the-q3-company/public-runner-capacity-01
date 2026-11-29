@@ -1,0 +1,42 @@
+name: Public runner capacity check
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: capacity-check
+  cancel-in-progress: false
+jobs:
+  capacity:
+    if: >-
+      github.event.repository.private == false &&
+      github.event_name == 'workflow_dispatch' &&
+      github.repository_id == vars.APPROVED_REPOSITORY_ID &&
+      github.actor == vars.APPROVED_ACTOR &&
+      github.sha == vars.APPROVED_COMMIT &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      vars.CAPACITY_RELEASE == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Observe hosted capacity without reclamation
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "${ImageOS:-}" == ubuntu24 ]]
+          /usr/bin/python3 -I - <<'PY'
+          import os, time
+          G = 1024**3
+          start = time.monotonic()
+          s = os.statvfs('/')
+          with open('/proc/meminfo') as f:
+              ram = int(next(x.split()[1] for x in f if x.startswith('MemAvailable:'))) * 1024
+          disk = s.f_bavail * s.f_frsize
+          elapsed = time.monotonic() - start
+          if elapsed > .750: raise SystemExit('STOP_SAMPLE_SPAN')
+          print(f'FREE_BYTES={disk}\nMEM_AVAILABLE_BYTES={ram}', flush=True)
+          print('DISK_EARLY_THRESHOLD_MET=' + str(disk >= 16*G).upper(), flush=True)
+          print('FULL_GROWTH_ENVELOPE_FITS=' + str(disk >= 40*G and ram >= 8*G).upper(), flush=True)
+          if disk < 16*G or ram < 8*G: raise SystemExit('STOP_DISK_OR_RAM_ADMISSION')
+          print('CAPACITY_OBSERVED_ONLY_NO_BUILD', flush=True)
+          PY
